@@ -10,11 +10,12 @@
 - Planned three defense variants and baseline comparison.
 - Defined the evaluation metrics and minimum benchmark targets.
 - Documented five end-to-end user journeys, risks, milestones, and acceptance criteria.
+- Initialized the local Git repository and created the main branch.
+- Successfully pushed the initial project documentation to GitHub.
 
 ### In progress
-- Create the GitHub repository contents and make the initial proposal commit.
 - Review AgentDojo's current API, benchmark suite, and license before pinning a version.
-
+- Review AgentDojo's current API, benchmark suite, and license before pinning a version.
 ### Not yet completed
 - No application code has been implemented.
 - No benchmark runs or measured results exist yet.
