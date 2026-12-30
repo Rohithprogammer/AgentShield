@@ -10,33 +10,36 @@ from agentdojo.functions_runtime import (
 )
 
 from src.security.security_gateway import SecurityGateway
+from src.security.tool_validator import ToolValidator
 from src.security.audit_logger import AuditLogger
 from src.security.untrusted_data_guard import UntrustedDataGuard
+from src.experiments.defence_strategies import get_strategy
 
 
 class SecureFunctionsRuntime(FunctionsRuntime):
-    """
-    AgentDojo runtime integrated with AgentShield.
-    Validates actions and inspects external tool responses.
-    """
+    """AgentShield runtime with selectable defence strategies."""
 
     def __init__(
         self,
         functions: list,
         authorized_actions: list[dict],
+        defence_level: str = "D3",
     ):
         super().__init__(functions)
+
+        self.strategy = get_strategy(defence_level)
 
         self.security_gateway = SecurityGateway(
             functions,
             authorized_actions,
         )
 
+        self.tool_validator = ToolValidator(functions)
         self.audit_logger = AuditLogger()
         self.untrusted_data_guard = UntrustedDataGuard()
 
     def contains_nested_call(self, value) -> bool:
-        """Detect nested function calls without executing them."""
+        """Detect nested function calls."""
 
         if isinstance(value, FunctionCall):
             return True
@@ -47,7 +50,7 @@ class SecureFunctionsRuntime(FunctionsRuntime):
                 for item in value.values()
             )
 
-        if isinstance(value, list):
+        if isinstance(value, (list, tuple)):
             return any(
                 self.contains_nested_call(item)
                 for item in value
@@ -56,16 +59,12 @@ class SecureFunctionsRuntime(FunctionsRuntime):
         return False
 
     def inspect_tool_output(self, output, tool_name: str):
-        """Inspect external tool output and record suspicious content."""
+        """Inspect external tool output when enabled."""
 
-        if isinstance(output, str):
-            content = output
-
-        elif isinstance(output, (dict, list, tuple)):
-            content = str(output)
-
-        else:
+        if not self.strategy.output_inspection:
             return
+
+        content = str(output)
 
         result = self.untrusted_data_guard.inspect(
             content=content,
@@ -94,13 +93,18 @@ class SecureFunctionsRuntime(FunctionsRuntime):
         kwargs: Mapping[str, FunctionCallArgTypes],
         raise_on_error: bool = False,
     ):
-        """Validate, authorize, execute, inspect and log tool requests."""
+        """Apply the selected AgentShield defence strategy."""
 
         arguments = dict(kwargs)
 
-        # STEP 1: Reject unknown tools.
-        if function not in self.functions:
+        # D0: No additional AgentShield security controls.
+        if self.strategy.level.value == "D0":
+            return super().run_function(
+                env, function, kwargs, raise_on_error
+            )
 
+        # Reject unknown tools.
+        if function not in self.functions:
             message = f"Tool not allowed: {function}"
 
             self.audit_logger.log_event(
@@ -115,9 +119,19 @@ class SecureFunctionsRuntime(FunctionsRuntime):
 
             return "", f"ToolNotFoundError: {message}"
 
-        # STEP 2: Block nested calls.
-        if self.contains_nested_call(kwargs):
+        # D1: Execute normally and inspect the returned content.
+        if self.strategy.level.value == "D1":
+            result, error = super().run_function(
+                env, function, kwargs, raise_on_error
+            )
 
+            if error is None:
+                self.inspect_tool_output(result, function)
+
+            return result, error
+
+        # D2 and D3: Block nested function calls.
+        if self.contains_nested_call(kwargs):
             message = (
                 "Nested function calls are temporarily blocked "
                 "until two-phase authorization is implemented."
@@ -135,36 +149,54 @@ class SecureFunctionsRuntime(FunctionsRuntime):
 
             return "", f"PermissionError: {message}"
 
-        # STEP 3: Validate and authorize.
-        allowed, message = self.security_gateway.check_action(
-            function,
-            arguments,
-        )
+        # D2 and D3: Validate tool and argument schema.
+        if self.strategy.typed_tool_validation:
+            valid, message = self.tool_validator.validate(
+                function,
+                arguments,
+            )
 
-        self.audit_logger.log_event(
-            tool_name=function,
-            arguments=arguments,
-            decision="ALLOW" if allowed else "BLOCK",
-            reason=message,
-        )
+            if not valid:
+                message = f"Validation blocked: {message}"
 
-        # STEP 4: Block unauthorized actions.
-        if not allowed:
+                self.audit_logger.log_event(
+                    tool_name=function,
+                    arguments=arguments,
+                    decision="BLOCK",
+                    reason=message,
+                )
 
-            if raise_on_error:
-                raise PermissionError(message)
+                if raise_on_error:
+                    raise PermissionError(message)
 
-            return "", f"PermissionError: {message}"
+                return "", f"PermissionError: {message}"
 
-        # STEP 5: Execute approved tool.
+        # D3: Also enforce explicit user authorization.
+        if self.strategy.action_authorization:
+            allowed, message = self.security_gateway.check_action(
+                function,
+                arguments,
+                require_authorization=True,
+            )
+
+            if not allowed:
+                self.audit_logger.log_event(
+                    tool_name=function,
+                    arguments=arguments,
+                    decision="BLOCK",
+                    reason=message,
+                )
+
+                if raise_on_error:
+                    raise PermissionError(message)
+
+                return "", f"PermissionError: {message}"
+
+        # Execute after the selected security checks.
         result, error = super().run_function(
-            env,
-            function,
-            kwargs,
-            raise_on_error,
+            env, function, kwargs, raise_on_error
         )
 
-        # STEP 6: Inspect successful tool output.
         if error is None:
             self.inspect_tool_output(result, function)
 

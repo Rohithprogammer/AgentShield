@@ -6,8 +6,8 @@ from src.security.secure_output_formatter import SecureOutputFormatter
 
 class SecureToolsExecutor(ToolsExecutor):
     """
-    AgentDojo ToolsExecutor integrated with AgentShield.
-    Formats tool responses as untrusted external data.
+    AgentShield executor for AgentDojo.
+    Formats tool results as untrusted external data.
     """
 
     def __init__(self):
